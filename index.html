@@ -1,0 +1,793 @@
+<title>VR Stage</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+  /* Layout: full-bleed 3D canvas, one floating "backstage pass" panel bottom-left. Single dark look on purpose (night concert). */
+  :root {
+    --night: #05060d;
+    --panel: rgba(12, 14, 26, 0.86);
+    --line: rgba(160, 170, 255, 0.18);
+    --ink: #eef0ff;
+    --muted: #9aa0c4;
+    --spot: #ff3d8b;
+    --beam: #5b8cff;
+    --ok: #4be3b0;
+    --warn: #ffb547;
+    --display: "Archivo Black", "Arial Black", Impact, sans-serif;
+    --body: "Archivo", "Helvetica Neue", Arial, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  body { background: var(--night); color: var(--ink); font-family: var(--body); overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: block; width: 100%; height: 100%; touch-action: none; }
+  .pass {
+    position: fixed;
+    left: max(16px, env(safe-area-inset-left, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: min(380px, calc(100% - 32px));
+    max-height: calc(100% - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 18px 16px;
+    backdrop-filter: blur(10px);
+    display: grid;
+    gap: 14px;
+  }
+  .pass h1 { font-family: var(--display); font-size: 30px; line-height: 1; margin: 0; letter-spacing: 0.01em; text-wrap: balance; }
+  .pass h1 span { color: var(--spot); }
+  .lede { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.45; }
+  .status { font-family: var(--mono); font-size: 12px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+  .status[data-state="ok"] { color: var(--ok); border-color: rgba(75, 227, 176, 0.35); }
+  .status[data-state="warn"] { color: var(--warn); border-color: rgba(255, 181, 71, 0.35); }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button, select {
+    font: 600 14px/1 var(--body);
+    color: var(--ink);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 11px 16px;
+    cursor: pointer;
+  }
+  button.primary { background: var(--spot); border-color: var(--spot); color: #12030a; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--beam); outline-offset: 2px; }
+  select { padding: 10px 12px; background: rgba(255,255,255,0.04); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .label { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; font-size: 13px; margin: 0; }
+  .keys dt { font-family: var(--mono); font-size: 12px; color: var(--beam); white-space: nowrap; }
+  .keys dd { margin: 0; color: var(--ink); min-width: 0; }
+  .meter { display: grid; gap: 6px; }
+  .meter-bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .meter-fill { height: 100%; width: 30%; background: linear-gradient(90deg, var(--beam), var(--spot)); transition: width 0.15s linear; }
+  .count { font-family: var(--mono); font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .collapse { justify-self: start; padding: 6px 12px; font-size: 12px; }
+  .pass.min > :not(.keep) { display: none; }
+  @media (prefers-reduced-motion: reduce) { .meter-fill { transition: none; } }
+</style>
+
+<canvas id="stage" aria-label="3D stadium stage with a live crowd"></canvas>
+
+<section class="pass" id="pass" aria-label="VR Stage controls">
+  <h1 class="keep">VR <span>Stage</span></h1>
+  <p class="lede">Stand at the front of a stadium stage. Raise your hands and the crowd answers.</p>
+  <div class="status" id="status" data-state="">Checking for VR…</div>
+  <div class="actions">
+    <button class="primary" id="enter-vr" disabled>Enter VR</button>
+    <button id="start-screen">Start on screen</button>
+  </div>
+  <div class="row">
+    <label class="label" for="crowd-size">Crowd size</label>
+    <select id="crowd-size">
+      <option value="8000">8,000 · light</option>
+      <option value="20000" selected>20,000 · standard</option>
+      <option value="40000">40,000 · sold out</option>
+      <option value="60000">60,000 · PC only</option>
+    </select>
+  </div>
+  <div class="meter">
+    <div class="row"><span class="label">Crowd energy</span><span class="count" id="count">0 people</span></div>
+    <div class="meter-bar"><div class="meter-fill" id="energy"></div></div>
+  </div>
+  <dl class="keys">
+    <dt>Hands up</dt><dd>Raise both hands over your head to hype the crowd</dd>
+    <dt>Trigger · Space</dt><dd>Hype the crowd</dd>
+    <dt>Grip · Q</dt><dd>Start a stadium wave</dd>
+    <dt>A / X · F</dt><dd>Phone lights on or off</dd>
+    <dt>B / Y · M</dt><dd>Music on or off</dd>
+    <dt>Drag · WASD</dt><dd>Look around and walk (on screen)</dd>
+  </dl>
+  <button class="collapse keep" id="collapse" aria-expanded="true">Hide panel</button>
+</section>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from "three";
+
+// ------------------------------------------------------------------ venue numbers (metres)
+// Performer faces -Z. Bowl centre is out in front of the stage.
+const C = {
+  cz: -60, rx: 55, rz: 70, gap: 0.7, rows: 60, rowDepth: 0.9, rowRise: 0.42, wall: 2.0,
+  seatSpacing: 0.6, fieldSpacing: 0.62, fieldStart: -7,
+  stageTop: 1.6, stageFront: -3, stageWidth: 26, stageDepth: 14,
+};
+C.phiStart = Math.PI + C.gap;
+C.phiEnd = Math.PI * 3 - C.gap;
+const bowl = (phi, off, y) => new THREE.Vector3((C.rx + off) * Math.sin(phi), y, C.cz - (C.rz + off) * Math.cos(phi));
+const BPM = 124;
+
+// ------------------------------------------------------------------ renderer, scene, rig
+const canvas = document.getElementById("stage");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType("local-floor");
+renderer.setClearColor(0x04050c);
+
+const scene = new THREE.Scene();
+const rig = new THREE.Group();
+rig.position.set(0, C.stageTop, C.stageFront + 1.8);
+scene.add(rig);
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 1500);
+camera.position.set(0, 1.7, 0);
+rig.add(camera);
+
+// Shared uniforms: every material reads the same objects, so one update drives the whole venue.
+const U = {
+  uTime: { value: 0 }, uExcite: { value: 0.3 }, uBeat: { value: 0 }, uMusic: { value: 1 },
+  uWaveAngle: { value: 0 }, uWaveStrength: { value: 0 }, uPhones: { value: 0 },
+  uStageColor: { value: new THREE.Color(0.3, 0.35, 0.6) },
+  uStagePos: { value: new THREE.Vector3(0, C.stageTop + 4, C.stageFront + 2) },
+  uKeyDir: { value: new THREE.Vector3(0.25, 0.8, -0.35).normalize() },
+  uFogColor: { value: new THREE.Color(0.02, 0.025, 0.05) },
+  uFogDensity: { value: 0.006 },
+};
+
+const COMMON = /* glsl */`
+uniform float uTime, uExcite, uBeat, uMusic, uWaveAngle, uWaveStrength, uPhones, uFogDensity;
+uniform vec3 uStageColor, uStagePos, uKeyDir, uFogColor;
+vec3 stageLight(vec3 albedo, vec3 n, vec3 wp) {
+  float ndl = clamp(dot(n, uKeyDir), 0.0, 1.0);
+  vec3 toStage = uStagePos - wp; float d = max(length(toStage), 0.001);
+  float facing = clamp(dot(n, toStage / d), 0.0, 1.0) * 0.6 + 0.4;
+  float wash = 1.0 / (1.0 + d * d * 0.0003);
+  vec3 light = vec3(0.05, 0.06, 0.10) + vec3(0.16, 0.18, 0.26) * ndl + uStageColor * wash * facing;
+  return albedo * light;
+}
+vec3 fog(vec3 col, vec3 wp) { return mix(uFogColor, col, exp(-distance(wp, cameraPosition) * uFogDensity)); }
+`;
+
+// ------------------------------------------------------------------ materials
+function litMaterial(color, emissive = 0x000000, vertexColors = false) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...U, uColor: { value: new THREE.Color(color) }, uEmissive: { value: new THREE.Color(emissive) } },
+    vertexColors,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec3 vWp; varying vec3 vN; varying vec3 vCol;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWp = wp.xyz; vN = normalize(mat3(modelMatrix) * normal);
+        #ifdef USE_COLOR
+          vCol = color;
+        #else
+          vCol = vec3(1.0);
+        #endif
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: COMMON + `
+      uniform vec3 uColor, uEmissive;
+      varying vec3 vWp; varying vec3 vN; varying vec3 vCol;
+      void main() {
+        vec3 n = normalize(vN);
+        if (dot(n, cameraPosition - vWp) < 0.0) n = -n;
+        vec3 c = stageLight(uColor * vCol, n, vWp) + uEmissive;
+        gl_FragColor = vec4(fog(c, vWp), 1.0);
+      }`,
+  });
+}
+
+function screenMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...U },
+    vertexShader: `varying vec2 vUv; varying vec3 vWp;
+      void main(){ vUv = uv; vec4 wp = modelMatrix * vec4(position,1.0); vWp = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: COMMON + `
+      varying vec2 vUv; varying vec3 vWp;
+      void main() {
+        vec2 px = floor(vUv * vec2(160.0, 64.0)) / vec2(160.0, 64.0);
+        float pulse = pow(1.0 - fract(uBeat), 3.0) * uMusic;
+        vec2 c = px - 0.5;
+        float rings = sin(length(c * vec2(2.5, 1.0)) * 18.0 - uBeat * 3.14159) * 0.5 + 0.5;
+        float bars = sin(px.x * 12.0 + uTime * 2.0) * 0.5 + 0.5;
+        float p = mix(bars, rings, 0.5 + 0.5 * sin(uTime * 0.2));
+        vec3 a = uStageColor, b = uStageColor.gbr;
+        vec3 col = mix(a, b, p) * (0.35 + 0.65 * p) * (0.6 + 0.8 * pulse);
+        vec2 cell = fract(vUv * vec2(160.0, 64.0));
+        float grid = step(0.12, cell.x) * step(0.12, cell.y) * step(cell.x, 0.88) * step(cell.y, 0.88);
+        col *= mix(0.25, 1.0, grid) * 1.4;
+        gl_FragColor = vec4(fog(col, vWp), 1.0);
+      }`,
+  });
+}
+
+function beamMaterial(length) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...U, uColor: { value: new THREE.Color(1, 1, 1) }, uLen: { value: length } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: `varying vec3 vWp; varying vec3 vN; varying float vT; uniform float uLen;
+      void main(){ vT = clamp(-position.z / uLen, 0.0, 1.0); vec4 wp = modelMatrix * vec4(position,1.0); vWp = wp.xyz;
+        vN = normalize(mat3(modelMatrix) * normal); gl_Position = projectionMatrix * viewMatrix * wp; }`,
+    fragmentShader: `uniform vec3 uColor; uniform float uFogDensity; varying vec3 vWp; varying vec3 vN; varying float vT;
+      void main(){ vec3 v = normalize(cameraPosition - vWp); float edge = pow(abs(dot(normalize(vN), v)), 1.5);
+        float along = pow(1.0 - vT, 1.6); float f = exp(-distance(vWp, cameraPosition) * uFogDensity * 0.5);
+        gl_FragColor = vec4(uColor * edge * along * f, 1.0); }`,
+  });
+}
+
+// ------------------------------------------------------------------ venue
+const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+function box(parent, pos, size, mat, rotY = 0) {
+  const m = new THREE.Mesh(boxGeo, mat);
+  m.position.copy(pos); m.scale.copy(size); m.rotation.y = rotY;
+  parent.add(m);
+  return m;
+}
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+function buildStands(segments) {
+  const pos = [], nrm = [], col = [], idx = [];
+  const seatA = [0.10, 0.13, 0.22], seatB = [0.13, 0.16, 0.26], riser = [0.06, 0.06, 0.08], wall = [0.08, 0.08, 0.1];
+  const quad = (a, b, c, d, n, color) => {
+    const i = pos.length / 3;
+    for (const p of [a, b, c, d]) { pos.push(p.x, p.y, p.z); nrm.push(n.x, n.y, n.z); col.push(...color); }
+    idx.push(i, i + 1, i + 2, i, i + 2, i + 3);
+  };
+  const topOff = C.rows * C.rowDepth, topY = C.wall + C.rows * C.rowRise;
+  const up = V(0, 1, 0);
+  for (let s = 0; s < segments; s++) {
+    const p0 = C.phiStart + (C.phiEnd - C.phiStart) * s / segments;
+    const p1 = C.phiStart + (C.phiEnd - C.phiStart) * (s + 1) / segments;
+    const pm = (p0 + p1) / 2;
+    const inward = V(-Math.sin(pm), 0, Math.cos(pm));
+    const aisle = s % 12 === 0;
+    quad(bowl(p0, 0, 0), bowl(p1, 0, 0), bowl(p1, 0, C.wall), bowl(p0, 0, C.wall), inward, wall);
+    for (let r = 0; r < C.rows; r++) {
+      const o0 = r * C.rowDepth, o1 = o0 + C.rowDepth, y0 = C.wall + r * C.rowRise, y1 = y0 + C.rowRise;
+      quad(bowl(p0, o0, y0), bowl(p1, o0, y0), bowl(p1, o1, y0), bowl(p0, o1, y0), up, aisle ? riser : (r & 1 ? seatB : seatA));
+      quad(bowl(p0, o1, y0), bowl(p1, o1, y0), bowl(p1, o1, y1), bowl(p0, o1, y1), inward, riser);
+    }
+    quad(bowl(p0, topOff, 0), bowl(p1, topOff, 0), bowl(p1, topOff, topY + 2.5), bowl(p0, topOff, topY + 2.5), inward, wall);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
+  return g;
+}
+
+function buildVenue() {
+  const venue = new THREE.Group();
+  scene.add(venue);
+  box(venue, V(0, -0.15, C.cz), V(600, 0.2, 600), litMaterial(0x0d0d10));
+  box(venue, V(0, -0.04, C.cz), V(C.rx * 2 + 4, 0.08, C.rz * 2 + 4), litMaterial(0x1f2124));
+  const stands = new THREE.Mesh(buildStands(160), litMaterial(0xffffff, 0x000000, true));
+  stands.frustumCulled = false;
+  venue.add(stands);
+
+  // Rim lights and floodlight towers.
+  const rim = litMaterial(0x000000, new THREE.Color(1.2, 1.1, 0.9));
+  const topY = C.wall + C.rows * C.rowRise;
+  for (let i = 0; i <= 48; i++) box(venue, bowl(C.phiStart + (C.phiEnd - C.phiStart) * i / 48, C.rows * C.rowDepth, topY + 2.6), V(1.2, 0.25, 1.2), rim);
+  const pole = litMaterial(0x333338), lamp = litMaterial(0x000000, new THREE.Color(1.6, 1.6, 1.4));
+  for (const phi of [0.6, -0.6, Math.PI - 1.2, Math.PI + 1.2]) {
+    const b = bowl(phi, C.rows * C.rowDepth + 6, 0), h = topY + 22;
+    box(venue, V(b.x, h / 2, b.z), V(1.2, h, 1.2), pole);
+    const head = box(venue, V(b.x, h, b.z), V(8, 4, 0.6), lamp);
+    head.lookAt(0, h - 20, C.cz);
+  }
+
+  // Stage.
+  const deck = litMaterial(0x17171a), metal = litMaterial(0x404045), black = litMaterial(0x050506);
+  const edge = litMaterial(0x000000, new THREE.Color(0.4, 0.6, 1.2));
+  const front = C.stageFront, back = C.stageFront + C.stageDepth, mid = (front + back) / 2, halfW = C.stageWidth / 2, top = C.stageTop;
+  box(venue, V(0, top / 2, mid), V(C.stageWidth, top, C.stageDepth), deck);
+  box(venue, V(0, top - 0.02, front - 0.01), V(C.stageWidth, 0.06, 0.06), edge);
+  box(venue, V(0, top / 2 - 0.05, front - 3), V(5, top - 0.1, 6), deck);
+  box(venue, V(0, top - 0.07, front - 6.01), V(5, 0.06, 0.06), edge);
+  box(venue, V(0, 0.6, C.fieldStart + 1.2), V(C.stageWidth + 18, 1.2, 0.15), metal);
+  for (const sx of [-1, 1]) {
+    box(venue, V(sx * (halfW + 0.5), 7, front + 0.5), V(0.6, 14, 0.6), metal);
+    box(venue, V(sx * (halfW + 0.5), 7, back - 0.5), V(0.6, 14, 0.6), metal);
+    box(venue, V(sx * (halfW + 2.5), 9, front + 0.5), V(1.4, 6, 1.4), black);
+    const side = new THREE.Mesh(new THREE.PlaneGeometry(9, 5.5), screenMaterial());
+    side.position.set(sx * (halfW + 7), 9, front + 1); side.rotation.y = Math.PI + sx * 0.26;
+    venue.add(side);
+    box(venue, V(sx * (halfW + 7), 3.1, front + 1.1), V(0.4, 6.2, 0.4), metal);
+    box(venue, V(sx * (halfW - 1.5), top + 0.6, front + 1.2), V(2.2, 1.2, 1.2), black);
+  }
+  box(venue, V(0, 14, front + 0.5), V(C.stageWidth + 1.6, 0.6, 0.6), metal);
+  box(venue, V(0, 14, back - 0.5), V(C.stageWidth + 1.6, 0.6, 0.6), metal);
+  box(venue, V(0, 14.6, mid), V(C.stageWidth + 3, 0.3, C.stageDepth + 1), black);
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(C.stageWidth - 2, 10), screenMaterial());
+  wall.position.set(0, top + 6, back - 1.2);
+  wall.rotation.y = Math.PI;
+  venue.add(wall);
+  box(venue, V(0, 7, back - 0.2), V(C.stageWidth, 14, 0.3), black);
+  for (const x of [-3, 3]) { const w = box(venue, V(x, top + 0.25, front + 0.6), V(0.9, 0.45, 0.6), black); w.rotation.x = 0.44; }
+  box(venue, V(0, top + 0.75, front + 1.3), V(0.03, 1.5, 0.03), metal);
+  box(venue, V(0, top + 1.52, front + 1.25), V(0.05, 0.05, 0.18), black);
+}
+
+// ------------------------------------------------------------------ stage light beams
+const PALETTE = [[0.2, 0.45, 1], [1, 0.2, 0.6], [0.6, 0.2, 1], [0.1, 0.9, 0.8], [1, 0.55, 0.15], [1, 1, 1]].map(c => new THREE.Color(...c));
+const beams = [];
+function buildBeams() {
+  const L = 110;
+  const g = new THREE.CylinderGeometry(5, 0.12, L, 20, 1, true);
+  g.translate(0, L / 2, 0);
+  g.rotateX(-Math.PI / 2);
+  for (let i = 0; i < 10; i++) {
+    const m = new THREE.Mesh(g, beamMaterial(L));
+    m.position.set(-C.stageWidth / 2 + C.stageWidth * i / 9, 13.6, C.stageFront + 0.5);
+    m.rotation.order = "YXZ";
+    m.frustumCulled = false;
+    m.renderOrder = 10;
+    scene.add(m);
+    beams.push(m);
+  }
+}
+function updateBeams(t, e, beat, music) {
+  const sceneIdx = Math.floor(beat / 16);
+  const pulse = Math.pow(1 - (beat - Math.floor(beat)), 3) * music;
+  const a = PALETTE[sceneIdx % PALETTE.length], b = PALETTE[(sceneIdx + 2) % PALETTE.length];
+  beams.forEach((m, i) => {
+    const side = i - 4.5;
+    m.rotation.y = THREE.MathUtils.degToRad(-side * 4 - Math.sin(t * 0.5 + i * 0.7) * (12 + 18 * e));
+    m.rotation.x = -THREE.MathUtils.degToRad(12 + Math.sin(t * 0.37 + i * 1.3) * (6 + 8 * e));
+    const k = (0.08 + 0.25 * e) * (0.6 + 0.6 * pulse * e);
+    m.material.uniforms.uColor.value.copy(i & 1 ? b : a).multiplyScalar(k);
+  });
+  U.uStageColor.value.copy(a).lerp(b, 0.5).multiplyScalar((0.35 + 0.9 * e) * (0.75 + 0.5 * pulse));
+}
+
+// ------------------------------------------------------------------ crowd
+// Deterministic RNG so the same crowd appears every time.
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+function layoutCrowd(target) {
+  const R = rng(1234), all = [];
+  const focus = V(0, C.stageTop + 1.6, C.stageFront + 3);
+  const add = (x, y, z, phi, energy) => {
+    const yaw = Math.atan2(-(focus.x - x), -(focus.z - z)) + (R() * 2 - 1) * 0.25;
+    all.push([x, y, z, yaw, R() * 1000, R() * Math.PI * 2, energy, ((phi % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)]);
+  };
+  for (let r = 0; r < C.rows; r++) {
+    const off = (r + 0.5) * C.rowDepth, y = C.wall + r * C.rowRise, rx = C.rx + off, rz = C.rz + off;
+    const rowE = 1 - 0.3 * r / C.rows;
+    for (let phi = C.phiStart; phi < C.phiEnd;) {
+      if (R() < 0.95) { const p = bowl(phi, off, y); add(p.x + (R() * 2 - 1) * 0.08, y, p.z + (R() * 2 - 1) * 0.08, phi, rowE * (0.6 + 0.4 * R())); }
+      phi += C.seatSpacing / Math.max(Math.hypot(rx * Math.cos(phi), rz * Math.sin(phi)), 1);
+    }
+  }
+  const fx = C.rx - 4, fz = C.rz - 4, zEnd = C.cz - fz;
+  for (let z = C.fieldStart; z > zEnd; z -= C.fieldSpacing) {
+    const d = (C.fieldStart - z) / (C.fieldStart - zEnd);
+    for (let x = -fx; x <= fx; x += C.fieldSpacing) {
+      const ex = x / fx, ez = (z - C.cz) / fz;
+      if (ex * ex + ez * ez > 1 || R() > 1 - 0.55 * d) continue;
+      const px = x + (R() * 2 - 1) * 0.22, pz = z + (R() * 2 - 1) * 0.22;
+      add(px, 0, pz, Math.atan2(px / C.rx, (C.cz - pz) / C.rz), (1.2 - 0.4 * d) * (0.75 + 0.25 * R()));
+    }
+  }
+  const keep = Math.min(target, all.length);
+  for (let i = 0; i < keep; i++) { const j = i + Math.floor(R() * (all.length - i)); [all[i], all[j]] = [all[j], all[i]]; }
+  all.length = keep;
+  return all;
+}
+
+// One low-poly person (72 triangles). uv.x = body part: 0 legs, 1 torso, 2 head, 3 left arm, 4 right arm. uv.y = 1 marks the phone.
+function personGeometry() {
+  const pos = [], nrm = [], uv = [], idx = [];
+  const addBox = (c, s, part, flag) => {
+    const g = new THREE.BoxGeometry(s[0], s[1], s[2]);
+    const base = pos.length / 3;
+    const p = g.attributes.position.array, n = g.attributes.normal.array;
+    for (let i = 0; i < p.length; i += 3) { pos.push(p[i] + c[0], p[i + 1] + c[1], p[i + 2] + c[2]); nrm.push(n[i], n[i + 1], n[i + 2]); uv.push(part, flag); }
+    for (const k of g.index.array) idx.push(base + k);
+  };
+  addBox([0, 0.45, 0], [0.32, 0.9, 0.2], 0, 0);
+  addBox([0, 1.15, 0], [0.42, 0.55, 0.24], 1, 0);
+  addBox([0, 1.58, 0], [0.22, 0.26, 0.24], 2, 0);
+  addBox([-0.27, 1.14, 0], [0.1, 0.56, 0.1], 3, 0);
+  addBox([0.27, 1.14, 0], [0.1, 0.56, 0.1], 4, 0);
+  addBox([0.27, 0.84, -0.06], [0.06, 0.11, 0.02], 4, 1);
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+const crowdMaterial = new THREE.ShaderMaterial({
+  uniforms: U,
+  vertexShader: COMMON + `
+    attribute vec4 iPosYaw; attribute vec4 iData;
+    varying vec3 vWp; varying vec3 vN; varying vec3 vAlbedo; varying vec3 vEmit;
+    float hash(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
+    vec3 hsv(vec3 c) { vec3 rgb = clamp(abs(mod(c.x * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0); return c.z * mix(vec3(1.0), rgb, c.y); }
+    vec3 rotX(vec3 p, float a) { float s = sin(a), c = cos(a); return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c); }
+    vec3 rotZ(vec3 p, float a) { float s = sin(a), c = cos(a); return vec3(p.x * c - p.y * s, p.x * s + p.y * c, p.z); }
+    void main() {
+      float seed = iData.x, phase = iData.y, energy = iData.z, ang = iData.w;
+      float h1 = hash(seed + 0.17), h2 = hash(seed * 1.37 + 4.1), h3 = hash(seed * 2.91 + 9.7), h4 = hash(seed * 0.73 + 2.3);
+      float part = uv.x, isPhone = uv.y;
+      vec3 p = position, n = normal;
+
+      float d = ang - uWaveAngle; d -= 6.2831853 * floor((d + 3.1415927) / 6.2831853);
+      float wave = exp(-d * d * 30.0) * uWaveStrength;
+      float hype = clamp(uExcite * energy, 0.0, 1.0);
+      float phoneUp = step(h4, 0.45) * uPhones;
+      float raiseBase = clamp(hype * 1.6 - 0.5 + (h1 - 0.5) * 0.5, 0.0, 1.0);
+      float raiseL = clamp(raiseBase + wave, 0.0, 1.0);
+      float raiseR = clamp(max(raiseBase + wave, phoneUp * 0.92), 0.0, 1.0);
+
+      if (part > 2.5) {
+        float side = part < 3.5 ? -1.0 : 1.0;
+        float raise = side < 0.0 ? raiseL : raiseR;
+        float a = raise * 2.7 + sin(uTime * (3.0 + h2 * 3.0) + phase + side) * 0.3 * raise;
+        float b = -side * (0.1 + 0.35 * raise);
+        vec3 pivot = vec3(side * 0.27, 1.40, 0.0);
+        p = pivot + rotZ(rotX(p - pivot, a), b);
+        n = rotZ(rotX(n, a), b);
+      }
+      float s = clamp(sin(uBeat * 6.2831853 - phase * 0.15), 0.0, 1.0);
+      float jumpAmt = clamp(uExcite * 1.6 - 0.5, 0.0, 1.0) * energy * uMusic;
+      p *= mix(0.88, 1.1, h3);
+      p.y += s * s * 0.22 * jumpAmt + wave * 0.35;
+      p.x += sin(uTime * (0.9 + h3 * 0.5) + phase) * 0.04;
+
+      float sy = sin(iPosYaw.w), cy = cos(iPosYaw.w);
+      vec3 wp = vec3(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy) + iPosYaw.xyz;
+      vN = vec3(n.x * cy + n.z * sy, n.y, -n.x * sy + n.z * cy);
+      vWp = wp;
+
+      vec3 shirt = hsv(vec3(h1, 0.35 + 0.5 * h2, 0.35 + 0.55 * h3));
+      vec3 skin = mix(vec3(0.95, 0.76, 0.62), vec3(0.30, 0.19, 0.12), h2);
+      vec3 pants = mix(vec3(0.07, 0.08, 0.11), vec3(0.18, 0.2, 0.3), h4);
+      vAlbedo = part < 0.5 ? pants : (part < 1.5 ? shirt : (part < 2.5 ? skin : shirt));
+      vEmit = vec3(0.0);
+      if (isPhone > 0.5) { vAlbedo = vec3(0.04); vEmit = vec3(0.9, 0.95, 1.0) * 3.0 * phoneUp; }
+      gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+    }`,
+  fragmentShader: COMMON + `
+    varying vec3 vWp; varying vec3 vN; varying vec3 vAlbedo; varying vec3 vEmit;
+    void main() { vec3 c = stageLight(vAlbedo, normalize(vN), vWp) + vEmit; gl_FragColor = vec4(fog(c, vWp), 1.0); }`,
+});
+
+let crowdMesh = null;
+const baseGeo = personGeometry();
+function buildCrowd(count) {
+  if (crowdMesh) { scene.remove(crowdMesh); crowdMesh.geometry.dispose(); }
+  const people = layoutCrowd(count);
+  const g = baseGeo.clone();
+  const a = new Float32Array(people.length * 4), b = new Float32Array(people.length * 4);
+  people.forEach((p, i) => { a.set(p.slice(0, 4), i * 4); b.set(p.slice(4, 8), i * 4); });
+  g.setAttribute("iPosYaw", new THREE.InstancedBufferAttribute(a, 4));
+  g.setAttribute("iData", new THREE.InstancedBufferAttribute(b, 4));
+  g.instanceCount = people.length;
+  crowdMesh = new THREE.Mesh(g, crowdMaterial);
+  crowdMesh.frustumCulled = false;
+  scene.add(crowdMesh);
+  document.getElementById("count").textContent = people.length.toLocaleString() + " people";
+}
+
+// ------------------------------------------------------------------ audio (all synthesised, in a worker)
+const SYNTH_WORKER = `
+function R(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;var t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function bq(f,q,sr,type){var w0=2*Math.PI*Math.min(f,sr*0.45)/sr,cs=Math.cos(w0),al=Math.sin(w0)/(2*q),b0,b1,b2;
+ if(type===0){b0=al;b1=0;b2=-al;}else if(type===1){b0=(1-cs)/2;b1=1-cs;b2=(1-cs)/2;}else{b0=(1+cs)/2;b1=-(1+cs);b2=(1+cs)/2;}
+ var a0=1+al;b0/=a0;b1/=a0;b2/=a0;var a1=-2*cs/a0,a2=(1-al)/a0,z1=0,z2=0;
+ return function(x){var y=b0*x+z1;z1=b1*x-a1*y+z2;z2=b2*x-a2*y;return y;};}
+var VOW=[[800,1200],[500,1700],[450,850],[300,2300],[650,1100],[700,1650]];
+function noise(r,sr,n,centre,q,lp){var fade=sr>>1,raw=new Float32Array(n+fade),bp=bq(centre,q,sr,0),l=bq(lp,0.7,sr,1),h=bq(90,0.7,sr,2);
+ var p0=0,p1=0,p2=0,p3=0,p4=0,p5=0,p6=0,f1=0.1+r()*0.3,f2=0.3+r()*0.6,f3=0.05+r()*0.1,q1=r()*6.28,q2=r()*6.28,q3=r()*6.28;
+ for(var i=0;i<raw.length;i++){var w=r()*2-1;p0=0.99886*p0+w*0.0555179;p1=0.99332*p1+w*0.0750759;p2=0.969*p2+w*0.153852;p3=0.8665*p3+w*0.3104856;p4=0.55*p4+w*0.5329522;p5=-0.7616*p5-w*0.016898;
+  var pink=(p0+p1+p2+p3+p4+p5+p6+w*0.5362)*0.11;p6=w*0.115926;var t=i/sr;
+  var sw=0.78+0.22*(Math.sin(t*6.283*f1+q1)+Math.sin(t*6.283*f2+q2)+Math.sin(t*6.283*f3+q3))/3;raw[i]=h(l(bp(pink)*2+pink*0.3))*sw;}
+ var buf=raw.slice(0,n);for(var k=0;k<fade;k++){var u=k/fade;buf[k]=raw[k]*u+raw[n+k]*(1-u);}return buf;}
+function voices(buf,r,sr,count,gain,excited){var n=buf.length;for(var v=0;v<count;v++){var start=Math.floor(r()*n),dur=0.35+r()*(excited?1.1:1.6),len=Math.floor(dur*sr);
+ var scream=excited&&r()<0.25,f0=scream?380+r()*400:105+r()*(excited?260:180),vw=VOW[Math.floor(r()*VOW.length)];
+ var F1=bq(vw[0]*(0.9+r()*0.2),5,sr,0),F2=bq(vw[1]*(0.9+r()*0.2),7,sr,0),vib=4.5+r()*2.5,glide=excited?0.15+r()*0.3:r()*0.1,g=gain*(0.3+r()*0.7),ph=0;
+ for(var k=0;k<len;k++){var t=k/sr,u=k/len,f=f0*(1+glide*Math.sin(Math.PI*u))*(1+0.02*Math.sin(6.283*vib*t));ph+=f/sr;
+  var src=2*(ph-Math.floor(ph))-1+(r()*2-1)*0.35,env=Math.min(1,t/0.05)*Math.pow(1-u,1.3);buf[(start+k)%n]+=(F1(src)+0.6*F2(src))*env*g;}}}
+function claps(buf,r,sr,count,gain){var n=buf.length;for(var c=0;c<count;c++){var start=Math.floor(r()*n),len=Math.floor(sr*(0.015+r()*0.02)),bp=bq(1100+r()*1300,1.4,sr,0),g=gain*(0.4+r()*0.6);
+ for(var k=0;k<len*3;k++){buf[(start+k)%n]+=bp(r()*2-1)*Math.exp(-k/len*2.5)*g*3;}}}
+function whistles(buf,r,sr,count,gain){var n=buf.length;for(var w=0;w<count;w++){var start=Math.floor(r()*n),len=Math.floor(sr*(0.5+r()*0.8)),fa=1700+r()*600,fb=2400+r()*900,ph=0;
+ for(var k=0;k<len;k++){var u=k/len,f=u<0.3?fa+(fb-fa)*(u/0.3):fb-(fb-fa)*0.6*((u-0.3)/0.7);f*=1+0.01*Math.sin(6.283*6*k/sr);ph+=f/sr;
+  buf[(start+k)%n]+=Math.sin(6.283*ph)*Math.min(1,u/0.05)*Math.min(1,(1-u)/0.15)*gain;}}}
+function norm(buf,target){var s=0;for(var i=0;i<buf.length;i++)s+=buf[i]*buf[i];var rms=Math.sqrt(s/buf.length),k=rms>1e-6?target/rms:1;for(var j=0;j<buf.length;j++)buf[j]=Math.tanh(buf[j]*k*1.2)*0.85;return buf;}
+function roar(seed,sr,secs){var r=R(seed),b=noise(r,sr,Math.floor(secs*sr),650,0.6,2800);voices(b,r,sr,Math.floor(secs*14),0.22,false);claps(b,r,sr,Math.floor(secs*6),0.1);return norm(b,0.16);}
+function cheer(seed,sr,secs){var r=R(seed),b=noise(r,sr,Math.floor(secs*sr),1100,0.7,4500);for(var i=0;i<b.length;i++)b[i]*=0.45;voices(b,r,sr,Math.floor(secs*45),0.3,true);claps(b,r,sr,Math.floor(secs*55),0.22);whistles(b,r,sr,Math.floor(secs*0.6),0.1);return norm(b,0.17);}
+function music(sr,bpm){var beatLen=60/bpm,n=Math.floor(16*beatLen*sr),b=new Float32Array(n),r=R(7),notes=[0,0,3,5];
+ function kick(st){var ph=0;for(var k=0;k<sr*0.35;k++){var t=k/sr;ph+=(45+110*Math.exp(-t*30))/sr;b[(st+k)%n]+=Math.sin(6.283*ph)*Math.exp(-t*9)*0.9;}}
+ function snare(st){var bp=bq(1500,0.9,sr,0);for(var k=0;k<sr*0.18;k++){var t=k/sr,e=Math.exp(-t*22)+0.5*Math.exp(-Math.abs(t-0.012)*400)+0.5*Math.exp(-Math.abs(t-0.024)*400);b[(st+k)%n]+=bp(r()*2-1)*e*0.9;}}
+ function hat(st,g){var hp=bq(7000,0.7,sr,2);for(var k=0;k<sr*0.06;k++)b[(st+k)%n]+=hp(r()*2-1)*Math.exp(-k/sr*60)*g;}
+ function bass(st,len,f){var lp=bq(400,1.2,sr,1),ph=0;for(var k=0;k<len;k++){ph+=f/sr;var u=k/len,e=Math.min(1,k/(sr*0.005))*(1-u*0.6)*Math.min(1,(1-u)*20);b[(st+k)%n]+=lp(2*(ph-Math.floor(ph))-1)*e*0.35;}}
+ for(var i=0;i<16;i++){var st=Math.floor(i*beatLen*sr);kick(st);if(i%2===1)snare(st);hat(st+Math.floor(beatLen*0.5*sr),0.25);hat(st+Math.floor(beatLen*0.75*sr),0.1);
+  bass(st+Math.floor(beatLen*0.5*sr),Math.floor(beatLen*0.45*sr),55*Math.pow(2,notes[Math.floor(i/4)%4]/12));}
+ return norm(b,0.22);}
+onmessage=function(e){var d=e.data,out;if(d.kind==='roar')out=roar(d.seed,d.sr,d.secs);else if(d.kind==='cheer')out=cheer(d.seed,d.sr,d.secs);else out=music(d.sr,d.bpm);postMessage({id:d.id,buf:out},[out.buffer]);};
+`;
+
+const audio = { ctx: null, emitters: [], music: [], master: null, started: false, beatStart: 0 };
+const listener = new THREE.AudioListener();   // keeps Web Audio's listener on the camera, head-tracked in VR
+camera.add(listener);
+
+function synth(jobs, sr) {
+  const url = URL.createObjectURL(new Blob([SYNTH_WORKER], { type: "text/javascript" }));
+  // Several workers in parallel so the crowd is audible within a few seconds.
+  return Promise.all(jobs.map((job, id) => new Promise((resolve, reject) => {
+    const w = new Worker(url);
+    w.onmessage = e => { resolve(e.data.buf); w.terminate(); };
+    w.onerror = err => { reject(err); w.terminate(); };
+    w.postMessage({ ...job, id, sr });
+  })));
+}
+
+function impulse(ctx, seconds) {
+  const len = Math.floor(seconds * ctx.sampleRate), ir = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.5); }
+  return ir;
+}
+
+async function startAudio() {
+  if (audio.started) return;
+  audio.started = true;
+  const ctx = listener.context;
+  audio.ctx = ctx;
+  await ctx.resume();
+  const sr = ctx.sampleRate;
+  setStatus("Generating crowd sound…", "");
+
+  const master = ctx.createGain(); master.gain.value = 0.9; master.connect(listener.getInput());
+  const reverb = ctx.createConvolver(); reverb.buffer = impulse(ctx, 3.2);
+  const wet = ctx.createGain(); wet.gain.value = 0.35;
+  reverb.connect(wet); wet.connect(listener.getInput());
+  audio.master = master;
+
+  const bufs = await synth([
+    { kind: "roar", seed: 11, secs: 8 }, { kind: "roar", seed: 23, secs: 9 }, { kind: "roar", seed: 37, secs: 7.3 },
+    { kind: "cheer", seed: 51, secs: 8 }, { kind: "cheer", seed: 67, secs: 9.7 }, { kind: "music", bpm: BPM },
+  ], sr);
+  const toBuffer = d => { const b = ctx.createBuffer(1, d.length, sr); b.copyToChannel(d, 0); return b; };
+  const roars = bufs.slice(0, 3).map(toBuffer), cheers = bufs.slice(3, 5).map(toBuffer), musicBuf = toBuffer(bufs[5]);
+
+  const makePanner = (p, ref) => {
+    const pn = ctx.createPanner();
+    pn.panningModel = "HRTF"; pn.distanceModel = "inverse"; pn.refDistance = ref; pn.rolloffFactor = 1; pn.maxDistance = 400;
+    pn.positionX.value = p.x; pn.positionY.value = p.y; pn.positionZ.value = p.z;
+    pn.connect(master); pn.connect(reverb);
+    return pn;
+  };
+  const loop = (buf, dest, rate) => {
+    const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
+    const g = ctx.createGain(); g.gain.value = 0; s.connect(g); g.connect(dest);
+    s.start(0, Math.random() * buf.duration);
+    return g;
+  };
+
+  // 14 emitters around the stands, 6 on the field.
+  const spots = [];
+  for (let i = 0; i < 14; i++) spots.push([bowl(C.phiStart + 0.1 + (C.phiEnd - C.phiStart - 0.2) * i / 13, C.rows * C.rowDepth * 0.45, C.wall + C.rows * C.rowRise * 0.45), 1]);
+  for (let i = 0; i < 6; i++) spots.push([V(-C.rx * 0.6 + C.rx * 1.2 * (i % 3) / 2, 1.6, i < 3 ? C.fieldStart - 3 : C.cz - 10), i < 3 ? 0.8 : 1]);
+  spots.forEach(([p, gain], i) => {
+    const pn = makePanner(p, 14);
+    audio.emitters.push({ roar: loop(roars[i % 3], pn, 0.96 + Math.random() * 0.08), cheer: loop(cheers[i % 2], pn, 0.96 + Math.random() * 0.08), gain });
+  });
+
+  const startAt = ctx.currentTime + 0.25;
+  for (const sx of [-1, 1]) {
+    const pn = makePanner(V(sx * (C.stageWidth / 2 + 2.5), 9, C.stageFront + 0.5), 12);
+    const s = ctx.createBufferSource(); s.buffer = musicBuf; s.loop = true;
+    const g = ctx.createGain(); g.gain.value = 0.5; s.connect(g); g.connect(pn);
+    s.start(startAt);
+    audio.music.push(g);
+  }
+  audio.beatStart = startAt;
+  setStatus(vrReady ? "Sound on. Put the headset on and press Enter VR." : statusText, vrReady ? "ok" : statusState);
+}
+
+function updateAudio(e, music) {
+  if (!audio.ctx || !audio.emitters.length) return;
+  const t = audio.ctx.currentTime;
+  const roarV = 0.35 + 0.65 * e;
+  const x = Math.min(1, Math.max(0, (e - 0.3) / 0.7)), cheerV = x * x * (3 - 2 * x);
+  for (const em of audio.emitters) {
+    em.roar.gain.setTargetAtTime(roarV * em.gain, t, 0.1);
+    em.cheer.gain.setTargetAtTime(cheerV * em.gain, t, 0.1);
+  }
+  for (const g of audio.music) g.gain.setTargetAtTime(0.5 * music, t, 0.1);
+}
+
+// ------------------------------------------------------------------ crowd mood and input
+const mood = { excite: 0.3, phones: false, phoneLevel: 0, musicOn: true, musicLevel: 1, waveT: -1, swellUntil: 0, nextSwell: 20, hold: 0 };
+const keys = new Set();
+const controllers = [0, 1].map(i => {
+  const c = renderer.xr.getController(i);
+  c.userData.trigger = false;
+  c.addEventListener("selectstart", () => { c.userData.trigger = true; });
+  c.addEventListener("selectend", () => { c.userData.trigger = false; });
+  c.addEventListener("squeezestart", startWave);
+  c.addEventListener("connected", e => { c.userData.gamepad = e.data.gamepad; c.userData.prev = []; });
+  c.addEventListener("disconnected", () => { c.userData.gamepad = null; });
+  rig.add(c);
+  return c;
+});
+function startWave() { if (mood.waveT < 0) mood.waveT = 0; }
+function togglePhones() { mood.phones = !mood.phones; }
+function toggleMusic() { mood.musicOn = !mood.musicOn; }
+
+function pollGamepads() {
+  for (const c of controllers) {
+    const gp = c.userData.gamepad;
+    if (!gp) continue;
+    const prev = c.userData.prev;
+    const pressed = i => gp.buttons[i] && gp.buttons[i].pressed;
+    if (pressed(4) && !prev[4]) togglePhones();     // A / X
+    if (pressed(5) && !prev[5]) toggleMusic();      // B / Y
+    for (let i = 0; i < gp.buttons.length; i++) prev[i] = pressed(i);
+  }
+}
+
+function handsUp() {
+  if (!renderer.xr.isPresenting) return 0;
+  const headY = camera.position.y;
+  let amt = 0;
+  for (const c of controllers) if (c.visible !== false && c.userData.gamepad && c.position.y > headY + 0.05) amt += 0.5;
+  return amt;
+}
+
+addEventListener("keydown", e => {
+  if (e.target.closest && e.target.closest("select, button")) return;
+  const k = e.key.toLowerCase();
+  keys.add(k);
+  if (k === "q") startWave();
+  if (k === "f") togglePhones();
+  if (k === "m") toggleMusic();
+  if (k === " ") e.preventDefault();
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+
+// Drag to look on screen.
+let yaw = 0, pitch = 0, dragging = false, lastX = 0, lastY = 0;
+canvas.addEventListener("pointerdown", e => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointerup", () => { dragging = false; });
+canvas.addEventListener("pointermove", e => {
+  if (!dragging || renderer.xr.isPresenting) return;
+  yaw -= (e.clientX - lastX) * 0.004; pitch = Math.max(-1.3, Math.min(1.3, pitch - (e.clientY - lastY) * 0.004));
+  lastX = e.clientX; lastY = e.clientY;
+});
+
+function updateMood(dt, t) {
+  let hype = keys.has(" ") ? 1 : 0;
+  for (const c of controllers) if (c.userData.trigger) hype = 1;
+  let target = 0.3 + 0.12 * Math.sin(t * 0.21) + hype * 0.8 + handsUp() * 0.7;
+  if (t < mood.swellUntil) target += 0.35;
+  if (t > mood.nextSwell) { mood.swellUntil = t + 3 + Math.random() * 3; mood.nextSwell = t + 25 + Math.random() * 20; }
+  target = Math.min(1, Math.max(0, target));
+  const rate = target > mood.excite ? 1.6 : 0.25;
+  mood.excite += Math.sign(target - mood.excite) * Math.min(Math.abs(target - mood.excite), rate * dt);
+  mood.phoneLevel += Math.sign((mood.phones ? 1 : 0) - mood.phoneLevel) * Math.min(Math.abs((mood.phones ? 1 : 0) - mood.phoneLevel), dt * 0.6);
+  mood.musicLevel += Math.sign((mood.musicOn ? 1 : 0) - mood.musicLevel) * Math.min(Math.abs((mood.musicOn ? 1 : 0) - mood.musicLevel), dt * 1.5);
+
+  let waveAngle = 0, waveStrength = 0;
+  if (mood.waveT >= 0) {
+    mood.waveT += dt;
+    const u = mood.waveT / 9;
+    waveAngle = (C.phiStart - 0.3) + (C.phiEnd + 0.3 - C.phiStart + 0.3) * u;
+    waveStrength = Math.min(1, Math.max(0, Math.min(u, 1 - u) * 8));
+    if (u >= 1) mood.waveT = -1;
+  }
+  const beat = audio.ctx && audio.beatStart ? Math.max(0, (audio.ctx.currentTime - audio.beatStart) * BPM / 60) : t * BPM / 60;
+  U.uTime.value = t; U.uExcite.value = mood.excite; U.uBeat.value = beat; U.uMusic.value = mood.musicLevel;
+  U.uWaveAngle.value = waveAngle; U.uWaveStrength.value = waveStrength; U.uPhones.value = mood.phoneLevel;
+  return beat;
+}
+
+function updateDesktopCamera(dt) {
+  if (renderer.xr.isPresenting) return;
+  camera.rotation.set(pitch, yaw, 0, "YXZ");
+  const f = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw)), r = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+  const m = new THREE.Vector3();
+  if (keys.has("w")) m.add(f); if (keys.has("s")) m.sub(f); if (keys.has("d")) m.add(r); if (keys.has("a")) m.sub(r);
+  if (m.lengthSq()) camera.position.addScaledVector(m.normalize(), dt * 3);
+}
+
+// ------------------------------------------------------------------ UI and WebXR
+const statusEl = document.getElementById("status");
+const vrBtn = document.getElementById("enter-vr");
+let vrReady = false, statusText = "", statusState = "";
+function setStatus(text, state) { statusEl.textContent = text; statusEl.dataset.state = state; }
+
+async function checkXR() {
+  if (!("xr" in navigator)) {
+    statusText = "This browser has no WebXR. On Steam Frame, open this page in Chromium (SteamOS beta 0.5.7 or newer). You can still look around on screen.";
+    statusState = "warn"; setStatus(statusText, statusState); return;
+  }
+  try {
+    vrReady = await navigator.xr.isSessionSupported("immersive-vr");
+  } catch (err) {
+    vrReady = false;
+  }
+  if (vrReady) { vrBtn.disabled = false; statusText = "VR headset found. Press Enter VR."; statusState = "ok"; }
+  else {
+    statusText = "WebXR is present but VR is blocked or no headset is connected. If this page is inside another page, open it in its own tab. On Steam Frame use Chromium on the SteamOS beta.";
+    statusState = "warn";
+  }
+  setStatus(statusText, statusState);
+}
+
+let session = null;
+vrBtn.addEventListener("click", async () => {
+  if (session) { session.end(); return; }
+  try {
+    startAudio();
+    session = await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor", "bounded-floor", "hand-tracking"] });
+    await renderer.xr.setSession(session);
+    camera.rotation.set(0, 0, 0); camera.position.set(0, 0, 0);
+    vrBtn.textContent = "Exit VR";
+    session.addEventListener("end", () => {
+      session = null; vrBtn.textContent = "Enter VR";
+      camera.position.set(0, 1.7, 0);
+    });
+  } catch (err) {
+    setStatus("Couldn't start VR: " + (err && err.message ? err.message : err) + ". Try opening the page in its own browser tab.", "warn");
+  }
+});
+document.getElementById("start-screen").addEventListener("click", e => { startAudio(); e.currentTarget.textContent = "Sound on"; e.currentTarget.disabled = true; });
+document.getElementById("crowd-size").addEventListener("change", e => buildCrowd(parseInt(e.target.value, 10)));
+const pass = document.getElementById("pass"), collapse = document.getElementById("collapse");
+collapse.addEventListener("click", () => {
+  const min = pass.classList.toggle("min");
+  collapse.textContent = min ? "Show panel" : "Hide panel";
+  collapse.setAttribute("aria-expanded", String(!min));
+});
+
+addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+});
+
+// ------------------------------------------------------------------ go
+buildVenue();
+buildBeams();
+buildCrowd(20000);
+checkXR();
+
+const energyEl = document.getElementById("energy");
+const clock = new THREE.Clock();
+let uiTick = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
+  pollGamepads();
+  const beat = updateMood(dt, t);
+  updateBeams(t, mood.excite, beat, mood.musicLevel);
+  updateAudio(mood.excite, mood.musicLevel);
+  updateDesktopCamera(dt);
+  if ((uiTick += dt) > 0.15) { uiTick = 0; energyEl.style.width = Math.round(mood.excite * 100) + "%"; }
+  renderer.render(scene, camera);
+});
+</script>
