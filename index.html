@@ -733,8 +733,13 @@ async function checkXR() {
   }
   if (vrReady) { vrBtn.disabled = false; statusText = "VR headset found. Press Enter VR."; statusState = "ok"; }
   else {
-    statusText = "WebXR is present but VR is blocked or no headset is connected. If this page is inside another page, open it in its own tab. On Steam Frame use Chromium on the SteamOS beta.";
+    const m = navigator.userAgent.match(/Chrom(?:e|ium)\/(\d+)/);
+    const ver = m ? parseInt(m[1], 10) : 0;
+    statusText = "This browser reports no VR support" + (ver ? " (Chromium " + ver + ")" : "") + ". " +
+      (ver && ver < 157 ? "Steam Frame needs Chromium 157 or newer: update Chromium, and use SteamOS beta 0.5.7 or newer. " : "On Steam Frame, use Chromium 157+ on SteamOS beta 0.5.7 or newer. ") +
+      "You can still try Enter VR.";
     statusState = "warn";
+    vrBtn.disabled = false; vrBtn.textContent = "Try Enter VR";
   }
   setStatus(statusText, statusState);
 }
@@ -749,7 +754,7 @@ vrBtn.addEventListener("click", async () => {
     camera.rotation.set(0, 0, 0); camera.position.set(0, 0, 0);
     vrBtn.textContent = "Exit VR";
     session.addEventListener("end", () => {
-      session = null; vrBtn.textContent = "Enter VR";
+      session = null; vrBtn.textContent = vrReady ? "Enter VR" : "Try Enter VR";
       camera.position.set(0, 1.7, 0);
     });
   } catch (err) {
